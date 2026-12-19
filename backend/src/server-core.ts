@@ -20,7 +20,7 @@ export { createLeadFromSource, customerGradeFromHealth, customerWithPipeline, fi
   findWritableCustomer, leadWritableSchema, ownedCustomersFor } from "./server-core/domain-shared.js";
 export { backgroundResearchRequestSchema, buildBackgroundResearch, persistBackgroundResearchRecord } from "./server-core/research/background.js";
 export { engineJobRepositoryOrNull, engineRequestWaitMs, finalizeEngineCliJob, publicEngineJob,
-  runEngineCliJob, settleEngineCliJobIfDone } from "./server-core/engine-cli.js";
+  runEngineCliJob, runEngineCliTextJob, settleEngineCliJobIfDone } from "./server-core/engine-cli.js";
 export { syncAcquisitionFindingsFromEvents } from "./server-core/acquisition.js";
 export { companyProfileForTeam, developmentEmailEnglishContext, developmentEmailEntity,
   developmentEmailReadiness, developmentEmailResearchInput, latestBackgroundResearch,

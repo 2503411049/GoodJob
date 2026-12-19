@@ -13,6 +13,19 @@ import { AccessControlOverviewError, buildAccessControlOverview } from "../acces
 import { type CrmStore, getStore } from "../store.js";
 import { activeProspectRunsForOwner } from "../prospect-run-guards.js";
 import { accountUser, asyncRoute, requestCorrelationId } from "../server-core.js";
+import { crmMysqlPoolOrNull } from "../mysql-store/store-factory.js";
+import { ensureIamFoundationSchema } from "../iam/iam-foundation.js";
+
+/**
+ * MySQL 档新建用户后必须补建 IAM 成员身份（tenant_memberships / 角色分配），
+ * 否则该账号登录必报「公司已暂停或成员身份已失效」。幂等补漏，与初始管理员
+ * 创建后走的是同一个机制（ensureIamFoundationSchema）。
+ */
+async function backfillIamIdentityForNewUsers(store: CrmStore) {
+  if (store.mode !== "mysql") return;
+  const pool = crmMysqlPoolOrNull();
+  if (pool) await ensureIamFoundationSchema(pool);
+}
 
 /** 临时账号的标准有效期：7 天（产品口径，批量生成与续期都以此为准） */
 const TRIAL_ACCOUNT_DAYS = 7;
@@ -545,6 +558,7 @@ export function registerIamRoutes(app: Express) {
     };
     store.users.unshift(user);
     await store.persist();
+    await backfillIamIdentityForNewUsers(store);
     res.json({ account: accountUser(user) });
   }));
 
@@ -603,6 +617,7 @@ export function registerIamRoutes(app: Express) {
       created.push({ id: user.id, name, email, password, expiresAt });
     }
     await store.persist();
+    await backfillIamIdentityForNewUsers(store);
     res.json({ generated: created.length, expiresInDays: body.expiresInDays, teamId, expiresAt, accounts: created });
   }));
 

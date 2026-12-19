@@ -8,6 +8,7 @@ import { acquisitionExtractedContacts, acquisitionPrimaryContact, applyResearchE
 import { getAiEngineJobRepository, type AiEngineJob } from "../ai-engine-jobs.js";
 import { ingestLeadSyncLeads, normalizeLeadSyncLeads } from "../lead-sync.js";
 import { cliTaskDone, engineInlineWaitMilliseconds, EngineUnavailableError, enqueueEngineCliTask, pickEngineRunner, readEngineCliTask, waitForEngineCliTask } from "../ai-engine-service.js";
+import { getLocalRunnerService } from "../integrations/integration-runtime.js";
 import { getStore, setStore, type CrmStore } from "../store.js";
 import { type AiModelConfig, type Customer, type Deal, type DealEvent, type Exam, type ExamAttempt, type ExamQuestion, type ExtractedWebsiteContact, type Lead, type LeadSourceEvent, type ProviderConnection, type ProviderEvidenceSnapshot, type Reminder, type SessionUser, type Todo, type WebsiteOpportunity } from "../types.js";
 
@@ -39,7 +40,7 @@ type EngineCliOutcome =
   | { pending: true; engineJob: ReturnType<typeof publicEngineJob>; cliTaskId: string; runnerName: string; engine: string };
 
 export async function runEngineCliJob(user: SessionUser, input: {
-  kind: "research" | "email" | "search" | "tender";
+  kind: "research" | "email" | "search" | "tender" | "mail-assist";
   entityType: string;
   entityId: string;
   request: Record<string, unknown>;
@@ -114,6 +115,44 @@ export async function runEngineCliJob(user: SessionUser, input: {
     runnerName: enqueued.runnerName,
     engine: enqueued.engine
   };
+}
+
+/**
+ * 纯文本 CLI 任务（邮件 AI：assist / 千人千面 / 翻译兜底）。
+ * 与四种结构化 kind 不同：结果就是 resultText 本身，没有 JSON 提取和降级模板。
+ * 请求内没等到终态时撤单释放 Runner 队列，再抛可恢复冲突（调用方按需回退直连 CLI）。
+ */
+export async function runEngineCliTextJob(user: SessionUser, input: {
+  prompt: string;
+  waitMs: number;
+  entityType?: string;
+  entityId?: string;
+}): Promise<{ text: string; engine: string; durationMs: number }> {
+  const started = Date.now();
+  const outcome = await runEngineCliJob(user, {
+    kind: "mail-assist",
+    entityType: input.entityType || "",
+    entityId: input.entityId || "",
+    request: {},
+    prompt: input.prompt,
+    waitMs: input.waitMs
+  });
+  if (!outcome.pending) {
+    const payload = outcome.payload as { text?: string; engine?: string };
+    return {
+      text: String(payload.text || ""),
+      engine: String(payload.engine || ""),
+      durationMs: Date.now() - started
+    };
+  }
+  const service = getLocalRunnerService();
+  if (service && outcome.cliTaskId) {
+    await service.cancel(user, outcome.cliTaskId).catch(() => undefined);
+  }
+  throw new EngineUnavailableError(
+    "AI_ENGINE_TASK_TIMEOUT",
+    `${outcome.engine} 还在排队或执行中，等待 ${Math.round(input.waitMs / 1000)} 秒后放弃；Runner 空闲时请重试`
+  );
 }
 
 async function finalizeEngineCliJobWithoutJson(
@@ -308,6 +347,26 @@ export async function finalizeEngineCliJob(
       engineJob: publicEngineJob({ ...job, status: "failed", errorMessage: reason, finishedAt: new Date().toISOString() }),
       message: reason
     };
+  }
+
+  // 邮件 AI（assist/千人千面/翻译兜底）：产物就是纯文本，不走 JSON 提取。
+  if (job.kind === "mail-assist") {
+    const finishedAt = new Date().toISOString();
+    const text = String(snapshot.resultText || "").trim();
+    if (!text) {
+      const reason = "本机 CLI 结束时没有返回任何内容";
+      await repository.finish(job.id, "failed", "", reason);
+      return {
+        pending: false,
+        failed: true,
+        engineJob: publicEngineJob({ ...job, status: "failed", errorMessage: reason, finishedAt }),
+        message: reason
+      };
+    }
+    const engine = job.engine || (job.adapter ? aiEngineAdapterLabel(job.adapter) : "本机 CLI");
+    const payload = { text, engine, engineJob: publicEngineJob({ ...job, status: "succeeded", finishedAt }), pending: false };
+    await repository.finish(job.id, "succeeded", JSON.stringify(payload), "");
+    return payload;
   }
 
   const parsed = extractEngineJson(snapshot.resultText);

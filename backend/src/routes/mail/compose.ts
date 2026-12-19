@@ -3,6 +3,8 @@ import type { Express } from "express";
 import { mailCenterAddressOf, mailCenterVisibleOwner } from "./helpers.js";
 import { z } from "zod";
 import { canSeeOwner, requireAuth } from "../../auth.js";
+import { EngineUnavailableError } from "../../ai-engine-service.js";
+import type { SessionUser } from "../../types.js";
 import { buildOutreachJourney, getBackgroundResearchRepository, type OutreachJourneyEntityType } from "../../outreach-journey.js";
 import { getSenderMailboxRepository, senderMailboxOverrides, toSenderMailboxView } from "../../sender-mailbox.js";
 import { buildContactIndex, buildMailAssistPrompt, buildMailPersonalizePrompt, FOLDER_LABELS, getMailCenterRepository, getMailCenterSyncService, isMailAssistAction, journeyCounterpartAddress, journeyCounterpartName, journeyStats, mailAccountOverview, mailAddressesIn, type MailPersonalizeResearch, mergeJourneyEvents, SYNC_FOLDER_KINDS, threadSubjectPrefix } from "../../mail-center.js";
@@ -33,10 +35,28 @@ import {
   recordOutboundEmailLog,
   requestCorrelationId,
   runEngineCliJob,
+  runEngineCliTextJob,
   sendOutboundEmail,
   sendOutboundEmailFailure,
   sendProspectQualificationError
 } from "../../server-core.js";
+
+// 邮件 AI 执行通道：优先派给在线的本机 Runner（集成中心配对机器上装着的 CLI），
+// Runner 不可用（未配对/离线/缺 MySQL 作业档）时回退后端本机直连 CLI（老部署形态）。
+// 两边都失败时把两个原因都带出来——只看到 spawn ENOENT 会让人以为 Runner 没生效。
+async function runMailAiText(actor: SessionUser, prompt: string, timeoutMs: number): Promise<{ text: string; model: string; durationMs: number }> {
+  try {
+    const outcome = await runEngineCliTextJob(actor, { prompt, waitMs: timeoutMs });
+    return { text: outcome.text, model: outcome.engine || "本机 Runner CLI", durationMs: outcome.durationMs };
+  } catch (error) {
+    if (!(error instanceof EngineUnavailableError)) throw error;
+    try {
+      return await runCliSummary(prompt, { timeoutMs, teamId: actor.teamId });
+    } catch (directError) {
+      throw new Error(`${error.message}；回退后端本机直连 CLI 也失败：${directError instanceof Error ? directError.message : String(directError)}`);
+    }
+  }
+}
 
 export function registerComposeRoutes(app: Express) {
   app.post("/api/mail-center/send", requireAuth, asyncRoute(async (req, res) => {
@@ -256,7 +276,7 @@ export function registerComposeRoutes(app: Express) {
         research
       });
       try {
-        const result = await runCliSummary(prompt, { timeoutMs: 100_000, teamId: req.user!.teamId });
+        const result = await runMailAiText(req.user!, prompt, 100_000);
         res.json({
           text: result.text,
           model: result.model,
@@ -319,7 +339,7 @@ export function registerComposeRoutes(app: Express) {
       });
 
       try {
-        const result = await runCliSummary(prompt, { timeoutMs: 120_000, teamId: req.user!.teamId });
+        const result = await runMailAiText(req.user!, prompt, 120_000);
         res.json({ text: result.text, model: result.model, durationMs: result.durationMs });
       } catch (error) {
         res.status(502).json({ message: error instanceof Error ? error.message : "AI 生成失败" });
@@ -377,7 +397,7 @@ export function registerComposeRoutes(app: Express) {
             name: cfg.name, protocol: cfg.protocol, baseUrl: cfg.baseUrl,
             apiKey: cfg.apiKey, model: cfg.model
           } : null,
-          runCli: (prompt) => runCliSummary(prompt, { timeoutMs: 60_000, teamId: user.teamId }),
+          runCli: (prompt) => runMailAiText(req.user!, prompt, 60_000),
           cliLabel
         });
         // 指定 API 翻译时纳入算力调度：失败会弹窗让用户确认切换，不会静默换算力

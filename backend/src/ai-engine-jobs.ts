@@ -15,7 +15,7 @@ import { AI_ENGINE_ADAPTERS, type AiEngineAdapter, type EmailEngineSource, type 
 // 作业是留档，不是状态机：status 只表示这次引擎调用是否已经产出结果。
 // ---------------------------------------------------------------------------
 
-export type AiEngineJobKind = "research" | "email" | "search" | "tender";
+export type AiEngineJobKind = "research" | "email" | "search" | "tender" | "mail-assist";
 export type AiEngineJobStatus = "running" | "succeeded" | "failed";
 
 export interface AiEngineJob {
@@ -102,7 +102,7 @@ function rowToJob(row: AiEngineJobRow): AiEngineJob {
     teamId: row.team_id,
     ownerId: row.owner_id,
     createdBy: row.created_by,
-    kind: row.kind === "email" || row.kind === "search" || row.kind === "tender" ? row.kind : "research",
+    kind: row.kind === "email" || row.kind === "search" || row.kind === "tender" || row.kind === "mail-assist" ? row.kind : "research",
     entityType: row.entity_type,
     entityId: row.entity_id,
     source: row.source as AiEngineJob["source"],

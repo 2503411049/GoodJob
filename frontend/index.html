@@ -5,7 +5,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>GoodJob CRM 外贸客户管理原型</title>
+  <title>出海罗盘 · AI 外贸获客与客户管理</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 
   <!-- 样式：src/styles/index.css 用 @import 按原内联 <style> 的出现顺序还原级联优先级 -->
   <link rel="stylesheet" href="/src/styles/index.css" />
@@ -75,6 +76,20 @@
   <!-- @include src/shell/90-shell-close.html -->
   <!-- @include src/dialogs/prospect-radar.html -->
   <!-- @include src/bootstrap/bootstrap-script.html -->
+  <script>
+    // HTTP 非安全上下文（如 http://IP 直访）下 crypto.randomUUID 不存在（仅 HTTPS/localhost 提供）。
+    // 这里统一补齐：getRandomValues 不受安全上下文限制，用它构造 RFC 4122 v4 UUID。
+    (function () {
+      if (typeof crypto === "undefined" || typeof crypto.randomUUID === "function") return;
+      crypto.randomUUID = function randomUUID() {
+        var bytes = crypto.getRandomValues(new Uint8Array(16));
+        bytes[6] = (bytes[6] & 0x0f) | 0x40;
+        bytes[8] = (bytes[8] & 0x3f) | 0x80;
+        var hex = Array.prototype.map.call(bytes, function (x) { return x.toString(16).padStart(2, "0"); }).join("");
+        return hex.slice(0, 8) + "-" + hex.slice(8, 12) + "-" + hex.slice(12, 16) + "-" + hex.slice(16, 20) + "-" + hex.slice(20);
+      };
+    })();
+  </script>
   <script type="module" src="/src/prototype-api.ts"></script>
 </body>
 </html>
